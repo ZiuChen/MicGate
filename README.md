@@ -4,7 +4,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-MicGate is a small macOS menu-bar microphone gate. It routes a physical microphone to **BlackHole 2ch** and keeps the signal muted until you turn voice on — from the menu or with the **Home** button on a Beitong Kunpeng 20 controller (2.4 GHz, Switch mode).
+MicGate is a small macOS menu-bar microphone gate. It routes a physical microphone to **BlackHole 2ch** and keeps the signal muted until you turn voice on — from the menu or with the **Home** button on a Beitong Kunpeng 20 controller (2.4 GHz XInput, Bluetooth XInput, or NS/Switch mode).
 
 It was written for streaming a macOS game with Douyin Live Companion, where the streaming app expects one continuously available microphone input, but it is not tied to Douyin.
 
@@ -30,7 +30,7 @@ physical microphone ──(only while voice is on)──▶ MicGate ──▶ Bl
 - [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole) installed and working.
 - A microphone and BlackHole 2ch that both run at **48 kHz**. The tested microphone is the 1-channel 48 kHz built-in/external mic.
 - Xcode or the Swift command-line tools to build.
-- Optional controller trigger: **Beitong BTP-KP20 NS** in 2.4 GHz receiver / Switch mode (USB VID `0x057E`, PID `0x2009`). Without the controller, the menu item still works.
+- Optional controller trigger: **Beitong BTP-KP20** in any of the three tested modes — **2.4 GHz receiver / XInput** (USB VID `0x20BC`, PID `0x5128`), **Bluetooth XInput** (enumerates as `Xbox Wireless Controller`, VID `0x045E`, PID `0x02E0`) or **NS / Switch** (VID `0x057E`, PID `0x2009`). Without the controller, the menu item still works.
 
 ## Build and run
 
@@ -69,17 +69,17 @@ python3 Scripts/make-icon.py
 
 ## Using it with a controller
 
-The tested controller sends this Switch-style HID input report when connected through its 2.4 GHz receiver in **NS / Switch mode**:
+Three modes of the tested Beitong BTP-KP20 are supported:
 
-- Report ID: `0x30`
-- Real button mask: bytes 3–5 of the 64-byte report (little-endian 24-bit value)
-- **Home** mask: `0x001000`
+- **2.4 GHz receiver / XInput**: macOS names the device `BTP-KP20 BFM` (VID `0x20BC`, PID `0x5128`). Its 11-byte report `0x03` has a 16-bit button field in bytes 3–4 (Buttons 1–15 plus the Consumer 0x69 bit at bit 15). The **Home** mask is `0x001000` (byte 4 bit 4).
+- **Bluetooth XInput**: enumerates as `Xbox Wireless Controller` (VID `0x045E`, PID `0x02E0`). Its 16-byte report `0x01` has a 10-bit button field in bytes 14–15; **Home / Guide** is the separate report `0x02` (System Main Menu), with value `0x01` while held and `0x00` when released.
+- **NS / Switch mode**: `BTP-KP20 NS` (VID `0x057E`, PID `0x2009`). Its 64-byte report `0x30` has a 24-bit button mask in bytes 3–5. The **Home** mask is `0x001000`.
 
-MicGate parses the raw report itself. It intentionally does not use macOS's decoded button values: this controller's HID descriptor starts the button fields at byte 1, so the system-side `IOHIDValue` button view reports the timer byte as buttons and is not usable.
+MicGate parses the raw report itself in all three modes. It intentionally does not use macOS's decoded button values: in NS mode this controller's HID descriptor starts the button fields at byte 1, so the system-side `IOHIDValue` button view reports the timer byte as buttons and is not usable.
 
 Only a rising edge where **Home is the sole pressed button** toggles voice. A repeated report, holding Home down, Home pressed together with another button, or a second press within 250 ms is ignored. **M1** and **M2** are ordinary buttons that remain available to the game and are not bound by MicGate. **TURBO** does not appear in the HID input report at all — it is handled inside the controller firmware as a turbo modifier / lighting key and cannot be used as a normal app trigger.
 
-The mapping was verified on this firmware and connection mode. Another controller mode, firmware update, or a different controller model may report different values. Without a working controller mapping, the menu toggle remains available.
+The mapping was verified on this firmware and these three modes. Another controller mode, firmware update, or a different controller model may report different values. Without a working controller mapping, the menu toggle remains available.
 
 ## Technical notes
 
@@ -87,7 +87,7 @@ The mapping was verified on this firmware and connection mode. Another controlle
 - The microphone `AudioDevice` IOProc is not started until voice is turned on. The BlackHole output IOProc runs continuously and writes zeros while muted.
 - A 100 ms protected stereo ring buffer bridges the two clocks. Excess input is dropped oldest-first so latency cannot grow. Output gain ramps linearly over 20 ms (at 48 kHz) on both transitions.
 - Both selected devices are validated before start: 48 kHz nominal rate, packed Float32 interleaved PCM, two output channels for BlackHole 2ch.
-- HID uses `IOHIDManager` and a raw input-report callback; it is scheduled on the main run loop. The vendor/product match is `0x057E:0x2009`.
+- HID uses `IOHIDManager` and a raw input-report callback; it is scheduled on the main run loop. It matches all three tested devices: `0x057E:0x2009` (NS / Switch), `0x20BC:0x5128` (2.4 GHz receiver / XInput) and `0x045E:0x02E0` (Bluetooth XInput).
 - The HUD is a borderless `.nonactivatingPanel` at `.statusBar` window level. It ignores mouse events, never becomes key or main, uses `.canJoinAllSpaces` + `.fullScreenAuxiliary`, and is shown with `orderFrontRegardless()` only — MicGate never calls `NSApp.activate` for it. Its alpha animates over 0.20 s in and 0.24 s out.
 - The HUD's window shadow is disabled in favor of a rounded `CALayer.shadowPath` on the root view; the `NSVisualEffectView` also has a matching rounded alpha mask. This keeps the glass and its shadow rounded even on a white desktop, avoiding a rectangular fringe.
 - Both menu-bar images are built on an 18×18 pt canvas from the same `mic.fill` base glyph. The muted state adds a slash to that identical base, so the microphone body stays aligned when toggling. They remain monochrome template images; no color tint is applied.
@@ -96,7 +96,7 @@ The mapping was verified on this firmware and connection mode. Another controlle
 ## Known limitations
 
 - Only the tested 48 kHz microphone input path is supported. Devices at another nominal rate are rejected with a message instead of being resampled.
-- Home-button support is specific to the tested BTP-KP20 NS report format and switch mode. The menu toggle is the fallback.
+- Home-button support is limited to the three tested BTP-KP20 report formats (2.4 GHz XInput, Bluetooth XInput and NS / Switch). The menu toggle is the fallback.
 - The local build is ad-hoc signed and not notarized. Since you build it locally, it normally runs without a Gatekeeper alert.
 - This is an unofficial utility, not affiliated with Beitong, Douyin, or Existential Audio.
 

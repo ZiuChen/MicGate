@@ -64,11 +64,15 @@ final class HIDControllerWatcher {
 
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
         self.manager = manager
-        let matching: [String: Any] = [
-            kIOHIDVendorIDKey as String: 0x057E,
-            kIOHIDProductIDKey as String: 0x2009
+        let matching: [[String: Any]] = [
+            // BTP-KP20 NS (Switch/Switch Pro mode)
+            [kIOHIDVendorIDKey as String: 0x057E, kIOHIDProductIDKey as String: 0x2009],
+            // BTP-KP20 BFM (2.4G receiver / XInput mode)
+            [kIOHIDVendorIDKey as String: 0x20BC, kIOHIDProductIDKey as String: 0x5128],
+            // BTP-KP20 in Bluetooth XInput mode (enumerates as an Xbox Wireless Controller)
+            [kIOHIDVendorIDKey as String: 0x045E, kIOHIDProductIDKey as String: 0x02E0]
         ]
-        IOHIDManagerSetDeviceMatching(manager, matching as CFDictionary)
+        IOHIDManagerSetDeviceMatchingMultiple(manager, matching as CFArray)
 
         let context = Unmanaged.passUnretained(self).toOpaque()
         IOHIDManagerRegisterDeviceMatchingCallback(manager, hidDeviceMatchedCallback, context)
@@ -96,7 +100,13 @@ final class HIDControllerWatcher {
     }
 
     func resetTracker() {
+        resetInputState()
+    }
+
+    private func resetInputState() {
         tracker.reset()
+        bluetoothButtons = 0
+        bluetoothGuide = false
     }
 
     fileprivate func consumeInputReport(reportID: UInt32,
@@ -105,21 +115,41 @@ final class HIDControllerWatcher {
                                         reportLength: CFIndex) {
         guard reportType == kIOHIDReportTypeInput, reportLength > 0 else { return }
         let bytes = Array(UnsafeBufferPointer(start: report, count: Int(reportLength)))
-        guard let mask = MicGateHIDMapping.buttonMask(reportID: reportID, bytes: bytes) else { return }
+        if let mask = MicGateHIDMapping.supportedButtonMask(reportID: reportID, bytes: bytes) {
+            // The manager is scheduled on the main run loop, so this callback is main-thread.
+            if tracker.accept(mask: mask, at: ProcessInfo.processInfo.systemUptime) {
+                log.write(String(format: "HID Home click accepted (mask=0x%06X)", mask))
+                onHomePressed?()
+            }
+            return
+        }
 
-        // The manager is scheduled on the main run loop, so this callback is main-thread.
+        // Bluetooth XInput (Xbox Wireless Controller): report 1 has the buttons
+        // and report 2 is the Guide / Home bit, so combine the two states.
+        if let buttons = MicGateHIDMapping.xboxBluetoothButtonMask(reportID: reportID, bytes: bytes) {
+            bluetoothButtons = buttons
+        } else if let guide = MicGateHIDMapping.xboxBluetoothGuidePressed(reportID: reportID, bytes: bytes) {
+            bluetoothGuide = guide
+        } else {
+            return
+        }
+
+        let mask = bluetoothButtons | (bluetoothGuide ? MicGateHIDMapping.homeMask : 0)
         if tracker.accept(mask: mask, at: ProcessInfo.processInfo.systemUptime) {
             log.write(String(format: "HID Home click accepted (mask=0x%06X)", mask))
             onHomePressed?()
         }
     }
 
+    private var bluetoothButtons: UInt32 = 0
+    private var bluetoothGuide = false
+
     fileprivate func markConnected(device: IOHIDDevice) {
         let name = IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "BTP-KP20"
         productName = name
         if !isConnected {
             isConnected = true
-            tracker.reset()
+            resetInputState()
             log.write("HID controller connected: \(name)")
             onConnectionChanged?(true)
         }
@@ -129,7 +159,7 @@ final class HIDControllerWatcher {
         guard isConnected else { return }
         isConnected = false
         productName = ""
-        tracker.reset()
+        resetInputState()
         log.write("HID controller disconnected")
         onConnectionChanged?(false)
     }
